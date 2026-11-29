@@ -13,12 +13,12 @@ This is the Wayland / Swirl sibling of the [GNOME Shell extension](https://githu
 ## Features
 
 - **Generative flow-field wallpaper** — colourful particles drift along a Perlin-noise vector field
-- **Live preview** — watch the pattern grow, then save exactly what you see
+- **Live preview** — native GTK + Cairo canvas (no WebKit)
 - **Click to regenerate** — primary-click inside the shape mask to start a new drawing
 - **Shape masks** — limit where particles appear (circle, triangles, diamond, hexagon, rectangles, or full screen)
 - **Apply to desktop** — writes `~/Pictures/Wallpapers/laniakea.png` and sets it with swaybg / waypaper
 - **Resize-friendly** — tiling scales the artwork uniformly (no stretch, no wipe); open large for a full-size buffer
-- **Offline** — p5.js is vendored; no CDN required
+- **Offline** — pure Python + Cairo; no browser engine or CDN
 
 ## Customization
 
@@ -48,12 +48,12 @@ Or open **Laniakea** from the app menu.
 
 ### From source
 
-Needs `python`, `python-gobject`, `gtk4`, `libadwaita`, `webkitgtk-6.0`, and `swaybg` (optional: `waypaper`).
+Needs `python`, `python-gobject`, `python-cairo`, `gtk4`, `libadwaita`, and `swaybg` (optional: `waypaper`).
 
 ```bash
 git clone https://github.com/visnudeva/swirl-laniakea.git
 cd swirl-laniakea
-PYTHONPATH=. LANIAKEA_WEB_ROOT="$PWD/share/laniakea/web" python -m laniakea
+PYTHONPATH=. python -m laniakea
 ```
 
 ### Arch package (SweetPotatOs packaging tree)
@@ -68,7 +68,7 @@ sudo ./build.sh --build-laniakea
 
 ## How it works
 
-1. A small **GTK + WebKit** app loads the vendored p5.js sketch.
+1. A small **GTK 4** app hosts a **Cairo** drawing area that runs the flow-field sketch.
 2. Particles stream inside the selected **mask** while you watch.
 3. **Apply** / **Save** snapshots the live canvas (WYSIWYG) and scales it to your display.
 4. The PNG is stored under `~/Pictures/Wallpapers/` and handed to **waypaper** or **swaybg**.
@@ -76,8 +76,8 @@ sudo ./build.sh --build-laniakea
 ## Requirements
 
 - Wayland session with Swirl (or another swaybg-compatible compositor)
-- Python 3 + PyGObject
-- GTK 4, WebKitGTK 6.0
+- Python 3 + PyGObject + pycairo
+- GTK 4 (+ libadwaita for init/theming)
 - swaybg (and optionally waypaper, for remembering the wallpaper across logins)
 
 ## Troubleshooting
