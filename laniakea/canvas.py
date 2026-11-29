@@ -182,11 +182,11 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        # A touch thinner than the original p5 sketch.
-        return max(0.55, min(1.0, self._draw_w / 1800))
+        # Match the old p5 sketch stroke/dot scale (preferred look).
+        return max(0.7, min(1.25, self._draw_w / 1500))
 
     def _stroke_weight(self) -> float:
-        return max(0.35, min(0.7, self._draw_w / 2400))
+        return max(0.45, min(0.9, self._draw_w / 2000))
 
     def _step_points(self) -> None:
         if self._surface is None:
