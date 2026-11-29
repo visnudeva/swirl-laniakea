@@ -7,10 +7,17 @@ import random
 from typing import Callable
 
 import cairo
+import gi
+
+gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from laniakea.mask import is_inside_mask
 from laniakea.noise import PerlinNoise
+
+# Cap particles so potato CPUs still paint every frame.
+_MAX_POINTS = 1200
+_TICK_MS = 40
 
 
 def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
@@ -20,13 +27,16 @@ def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_m
 
 
 class FlowCanvas(Gtk.DrawingArea):
-    """Accumulating particle field drawn with Cairo; bitmap stays fixed on first size."""
+    """Accumulating particle field drawn with Cairo."""
 
     def __init__(self) -> None:
         super().__init__()
         self.set_hexpand(True)
         self.set_vexpand(True)
+        self.set_content_width(640)
+        self.set_content_height(400)
         self.set_draw_func(self._on_draw)
+        self.connect("resize", self._on_resize)
 
         self._surface: cairo.ImageSurface | None = None
         self._draw_w = 0
@@ -61,7 +71,11 @@ class FlowCanvas(Gtk.DrawingArea):
         if self._running:
             return
         self._running = True
-        self._tick_id = GLib.timeout_add(33, self._on_tick)
+        # Prefer a real allocation; fall back so ticks are never no-ops.
+        w = max(self.get_width(), 640)
+        h = max(self.get_height(), 400)
+        self.ensure_surface(w, h, force=False)
+        self._tick_id = GLib.timeout_add(_TICK_MS, self._on_tick)
 
     def stop(self) -> None:
         self._running = False
@@ -69,11 +83,25 @@ class FlowCanvas(Gtk.DrawingArea):
             GLib.source_remove(self._tick_id)
             self._tick_id = 0
 
-    def ensure_surface(self, width: int, height: int) -> None:
-        """Lock bitmap size from the first meaningful allocation (matches old p5 setup)."""
+    def ensure_surface(self, width: int, height: int, *, force: bool = False) -> None:
         width = max(320, int(width))
         height = max(240, int(height))
-        if self._surface is not None and self._draw_w > 0:
+        if (
+            not force
+            and self._surface is not None
+            and self._draw_w == width
+            and self._draw_h == height
+        ):
+            return
+        # Keep an existing bitmap when the size only jitters by a few pixels
+        # after the first real allocation (tiling / scale flicker).
+        if (
+            not force
+            and self._surface is not None
+            and self._draw_w >= 320
+            and abs(self._draw_w - width) < 48
+            and abs(self._draw_h - height) < 48
+        ):
             return
         self._draw_w = width
         self._draw_h = height
@@ -128,12 +156,13 @@ class FlowCanvas(Gtk.DrawingArea):
 
     def _init_points(self) -> None:
         self._points = []
-        density = 50
-        space = self._draw_h / density
+        # denser → prettier; capped so Cairo stays interactive
+        density = 40
+        space = max(8.0, self._draw_h / density)
         y = 0.0
-        while y < self._draw_h:
+        while y < self._draw_h and len(self._points) < _MAX_POINTS:
             x = 0.0
-            while x < self._draw_w:
+            while x < self._draw_w and len(self._points) < _MAX_POINTS:
                 self._points.append(
                     [
                         x + self._rng.uniform(-100, 100),
@@ -153,10 +182,10 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        return max(0.7, min(1.25, self._draw_w / 1500))
+        return max(1.0, min(2.0, self._draw_w / 900))
 
     def _stroke_weight(self) -> float:
-        return max(0.45, min(0.9, self._draw_w / 2000))
+        return max(0.7, min(1.4, self._draw_w / 1200))
 
     def _step_points(self) -> None:
         if self._surface is None:
@@ -167,51 +196,46 @@ class FlowCanvas(Gtk.DrawingArea):
         size = self._particle_size()
         w = float(self._draw_w)
         h = float(self._draw_h)
+        half_h = h / 2
+        cx0, cy0 = w / 2, h / 2
+        mult = self._mult
+        mode = self._mask_mode
+        noise = self._noise.noise
 
         for pt in self._points:
             ox, oy = pt[0], pt[1]
-            r = _map_range(pt[0], 0, w, self._r1, self._r2)
-            g = _map_range(pt[0], 0, h, self._g1, self._g2)
-            b = _map_range(pt[0], 0, w, self._b1, self._b2)
-            alpha = _map_range(
-                math.hypot(w / 2 - pt[0], h / 2 - pt[1]),
-                0,
-                h / 2,
-                235,
-                0,
-            )
-            angle_deg = _map_range(
-                self._noise.noise(pt[0] * self._mult, pt[1] * self._mult),
-                0,
-                1,
-                0,
-                720,
-            )
-            angle = math.radians(angle_deg)
-            pt[0] += math.cos(angle)
-            pt[1] += math.sin(angle)
+            n = noise(ox * mult, oy * mult)
+            angle = math.radians(_map_range(n, 0, 1, 0, 720))
+            pt[0] = ox + math.cos(angle)
+            pt[1] = oy + math.sin(angle)
+            x, y = pt[0], pt[1]
 
-            if not is_inside_mask(pt[0], pt[1], w, h, self._mask_mode):
+            if not is_inside_mask(x, y, w, h, mode):
                 continue
 
+            r = _map_range(x, 0, w, self._r1, self._r2)
+            g = _map_range(x, 0, h, self._g1, self._g2)
+            b = _map_range(x, 0, w, self._b1, self._b2)
+            alpha = _map_range(math.hypot(cx0 - x, cy0 - y), 0, half_h, 235, 0)
             a_line = max(0.0, min(1.0, (alpha * 0.85) / 255.0))
             a_fill = max(0.0, min(1.0, alpha / 255.0))
+            if a_fill < 0.02:
+                continue
+
             ctx.set_source_rgba(r / 255, g / 255, b / 255, a_line)
             ctx.set_line_width(weight)
             ctx.move_to(ox, oy)
-            ctx.line_to(pt[0], pt[1])
+            ctx.line_to(x, y)
             ctx.stroke()
             ctx.set_source_rgba(r / 255, g / 255, b / 255, a_fill)
-            ctx.arc(pt[0], pt[1], size / 2, 0, 2 * math.pi)
+            ctx.arc(x, y, size / 2, 0, 2 * math.pi)
             ctx.fill()
 
     def _contain_scale(self, view_w: int, view_h: int) -> tuple[float, float, float]:
-        if self._draw_w <= 0 or self._draw_h <= 0:
+        if self._draw_w <= 0 or self._draw_h <= 0 or view_w <= 0 or view_h <= 0:
             return 1.0, 0.0, 0.0
         scale = min(view_w / self._draw_w, view_h / self._draw_h)
-        dw = self._draw_w * scale
-        dh = self._draw_h * scale
-        return scale, (view_w - dw) / 2, (view_h - dh) / 2
+        return scale, (view_w - self._draw_w * scale) / 2, (view_h - self._draw_h * scale) / 2
 
     def _view_to_canvas(self, vx: float, vy: float, view_w: int, view_h: int) -> tuple[float, float] | None:
         scale, dx, dy = self._contain_scale(view_w, view_h)
@@ -223,28 +247,43 @@ class FlowCanvas(Gtk.DrawingArea):
             return None
         return cx, cy
 
+    def _on_resize(self, _area: Gtk.DrawingArea, width: int, height: int) -> None:
+        if width < 2 or height < 2:
+            return
+        self.ensure_surface(width, height, force=self._surface is None)
+
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
-        self.ensure_surface(width, height)
+        if width < 2 or height < 2:
+            return
+        self.ensure_surface(width, height, force=self._surface is None)
         cr.set_source_rgb(0x14 / 255, 0x14 / 255, 0x14 / 255)
         cr.paint()
         if self._surface is None:
             return
         scale, dx, dy = self._contain_scale(width, height)
+        if scale <= 0:
+            return
+        cr.save()
         cr.translate(dx, dy)
         cr.scale(scale, scale)
         cr.set_source_surface(self._surface, 0, 0)
         cr.paint()
+        cr.restore()
 
     def _on_tick(self) -> bool:
         if not self._running:
             return False
+        if self._surface is None:
+            w = max(self.get_width(), 640)
+            h = max(self.get_height(), 400)
+            self.ensure_surface(w, h, force=True)
         self._step_points()
         self.queue_draw()
         return True
 
     def _on_pressed(self, _gesture: Gtk.GestureClick, _n: int, x: float, y: float) -> None:
-        width = self.get_width()
-        height = self.get_height()
+        width = max(self.get_width(), 1)
+        height = max(self.get_height(), 1)
         mapped = self._view_to_canvas(x, y, width, height)
         if mapped is None:
             return

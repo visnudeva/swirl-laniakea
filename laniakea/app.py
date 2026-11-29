@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 
 import gi
@@ -9,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Pango", "1.0")
 
-from gi.repository import Adw, Gio, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from laniakea import __version__
 from laniakea.canvas import FlowCanvas
@@ -22,6 +24,8 @@ from laniakea.config import (
 )
 from laniakea.display import wallpaper_pixel_size
 from laniakea.wallpaper import apply_with_swaybg, save_png_bytes
+
+APP_ID = "io.github.visnudeva.Laniakea"
 
 
 class LaniakeaWindow(Gtk.ApplicationWindow):
@@ -111,6 +115,21 @@ class LaniakeaWindow(Gtk.ApplicationWindow):
     def _on_map(self, *_args) -> None:
         self._status.set_label(f"Drawing… v{__version__}")
         self._canvas.start()
+        # Swirl: make sure we tile (GTK4 first map can land floating).
+        GLib.timeout_add(120, self._ensure_tiled)
+
+    def _ensure_tiled(self) -> bool:
+        if shutil.which("swaymsg"):
+            subprocess.run(
+                [
+                    "swaymsg",
+                    f'[app_id="{APP_ID}"] floating disable, border pixel 2',
+                ],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return False
 
     def _on_unmap(self, *_args) -> None:
         self._canvas.stop()
@@ -156,7 +175,7 @@ class LaniakeaApp(Gtk.Application):
     # decorations and pick up border_radius like foot/other SSD apps.
     def __init__(self) -> None:
         super().__init__(
-            application_id="io.github.visnudeva.Laniakea",
+            application_id=APP_ID,
             flags=Gio.ApplicationFlags.FLAGS_NONE,
         )
 
