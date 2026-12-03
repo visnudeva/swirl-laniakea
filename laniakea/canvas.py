@@ -187,8 +187,19 @@ class FlowCanvas(Gtk.DrawingArea):
 
     def _init_points(self) -> None:
         self._points = []
+        # Full-canvas lattice. Grow spacing (don't cut rows) when we hit the
+        # CPU cap — otherwise a wallpaper-sized buffer only seeded the top
+        # band and the mask looked stuck at the top.
         density = 40
-        space = max(8.0, self._draw_h / density)
+        space_y = max(8.0, self._draw_h / density)
+        space_x = max(4.0, space_y / 2)
+        cols = max(1, int(math.ceil(self._draw_w / space_x)))
+        rows = max(1, int(math.ceil(self._draw_h / (space_y * 2))))
+        approx = cols * rows
+        if approx > _MAX_POINTS:
+            grow = math.sqrt(approx / _MAX_POINTS)
+            space_x *= grow
+            space_y *= grow
         y = 0.0
         while y < self._draw_h and len(self._points) < _MAX_POINTS:
             x = 0.0
@@ -199,8 +210,8 @@ class FlowCanvas(Gtk.DrawingArea):
                         y + self._rng.uniform(-100, 100),
                     ]
                 )
-                x += space / 2
-            y += space * 2
+                x += space_x
+            y += space_y * 2
 
     def _init_colors(self) -> None:
         self._r1 = self._rng.uniform(0, 255)
