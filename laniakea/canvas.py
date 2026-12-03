@@ -182,11 +182,13 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        # Cairo-preferred weight (pre thin-p5 pass). Hairlines read too faint.
-        return max(1.0, min(2.0, self._draw_w / 900))
+        # Soft dots. No tight cap — a capped weight looks hairline once the
+        # canvas is larger than the window and get contain-scaled down.
+        return max(1.2, min(4.0, self._draw_w / 700))
 
     def _stroke_weight(self) -> float:
-        return max(0.7, min(1.4, self._draw_w / 1200))
+        # Old p5 soft-ribbon scale (pre thin passes).
+        return max(1.1, min(3.5, self._draw_w / 1100))
 
     def _step_points(self) -> None:
         if self._surface is None:
