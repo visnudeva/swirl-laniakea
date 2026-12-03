@@ -104,7 +104,7 @@ class LaniakeaWindow(Gtk.ApplicationWindow):
 
     def _install_actions(self) -> None:
         for name, callback in (
-            ("redraw", lambda *_: self._canvas.reset_drawing(keep_seed=False)),
+            ("redraw", lambda *_: self._canvas.request_redraw()),
             ("save", lambda *_: self._export(apply=False)),
             ("apply", lambda *_: self._export(apply=True)),
         ):

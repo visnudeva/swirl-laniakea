@@ -21,6 +21,11 @@ from laniakea.noise import PerlinNoise
 # wallpaper-sized Cairo field sparse once spacing grew for full-canvas cover.
 _MAX_POINTS = 4500
 _TICK_MS = 40
+# Live preview does not need every simulation tick painted — stepping the
+# wallpaper-sized buffer is the heavy part; blitting it every frame was
+# freezing the UI after several redraws on potato CPUs.
+_PREVIEW_EVERY_N_TICKS = 2
+_REDRAW_DEBOUNCE_MS = 120
 
 
 def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
@@ -47,6 +52,7 @@ class FlowCanvas(Gtk.DrawingArea):
         self.connect("resize", self._on_resize)
 
         self._surface: cairo.ImageSurface | None = None
+        self._ctx: cairo.Context | None = None
         self._draw_w = 0
         self._draw_h = 0
         self._mask_mode = "circle"
@@ -57,7 +63,9 @@ class FlowCanvas(Gtk.DrawingArea):
         self._r1 = self._r2 = self._g1 = self._g2 = self._b1 = self._b2 = 0.0
         self._mult = 0.005
         self._tick_id = 0
+        self._tick_n = 0
         self._running = False
+        self._redraw_timeout = 0
         self._on_status: Callable[[str], None] | None = None
 
         click = Gtk.GestureClick()
@@ -92,6 +100,9 @@ class FlowCanvas(Gtk.DrawingArea):
         if self._tick_id:
             GLib.source_remove(self._tick_id)
             self._tick_id = 0
+        if self._redraw_timeout:
+            GLib.source_remove(self._redraw_timeout)
+            self._redraw_timeout = 0
 
     def ensure_surface(self, width: int, height: int, *, force: bool = False) -> None:
         width = max(320, int(width))
@@ -124,21 +135,44 @@ class FlowCanvas(Gtk.DrawingArea):
         self._draw_w = width
         self._draw_h = height
         self._surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, self._draw_w, self._draw_h)
+        self._ctx = cairo.Context(self._surface)
+        self._ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        self._ctx.set_antialias(cairo.ANTIALIAS_DEFAULT)
         self.reset_drawing(keep_seed=False)
 
     def reset_drawing(self, *, keep_seed: bool) -> None:
         if self._surface is None or self._draw_w <= 0:
             return
+        if self._ctx is None:
+            self._ctx = cairo.Context(self._surface)
+            self._ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            self._ctx.set_antialias(cairo.ANTIALIAS_DEFAULT)
         if not keep_seed:
             self._pattern_seed = self._rng.randint(1, 1_000_000_000)
         self._rng.seed(self._pattern_seed)
         self._noise.seed(self._pattern_seed)
-        ctx = cairo.Context(self._surface)
+        ctx = self._ctx
         ctx.set_source_rgb(20 / 255, 20 / 255, 20 / 255)
         ctx.paint()
         self._init_points()
         self._init_colors()
+        self._tick_n = 0
         self.queue_draw()
+
+    def request_redraw(self) -> None:
+        """Debounced redraw — rapid clicks were stacking full resets on the UI thread."""
+        if self._redraw_timeout:
+            GLib.source_remove(self._redraw_timeout)
+            self._redraw_timeout = 0
+
+        def _fire() -> bool:
+            self._redraw_timeout = 0
+            self.reset_drawing(keep_seed=False)
+            if self._on_status:
+                self._on_status("Redraw")
+            return False
+
+        self._redraw_timeout = GLib.timeout_add(_REDRAW_DEBOUNCE_MS, _fire)
 
     def export_png_bytes(self, target_w: int | None = None, target_h: int | None = None) -> bytes:
         if self._surface is None:
@@ -235,9 +269,11 @@ class FlowCanvas(Gtk.DrawingArea):
     def _step_points(self) -> None:
         if self._surface is None:
             return
-        ctx = cairo.Context(self._surface)
-        ctx.set_antialias(cairo.ANTIALIAS_BEST)
-        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        if self._ctx is None:
+            self._ctx = cairo.Context(self._surface)
+            self._ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            self._ctx.set_antialias(cairo.ANTIALIAS_DEFAULT)
+        ctx = self._ctx
         weight = self._stroke_weight()
         size = self._particle_size()
         w = float(self._draw_w)
@@ -247,6 +283,7 @@ class FlowCanvas(Gtk.DrawingArea):
         mult = self._mult
         mode = self._mask_mode
         noise = self._noise.noise
+        r1, r2, g1, g2, b1, b2 = self._r1, self._r2, self._g1, self._g2, self._b1, self._b2
 
         for pt in self._points:
             ox, oy = pt[0], pt[1]
@@ -259,9 +296,9 @@ class FlowCanvas(Gtk.DrawingArea):
             if not is_inside_mask(x, y, w, h, mode):
                 continue
 
-            r = _map_range(x, 0, w, self._r1, self._r2)
-            g = _map_range(x, 0, h, self._g1, self._g2)
-            b = _map_range(x, 0, w, self._b1, self._b2)
+            r = _map_range(x, 0, w, r1, r2)
+            g = _map_range(x, 0, h, g1, g2)
+            b = _map_range(x, 0, w, b1, b2)
             alpha = _map_range(math.hypot(cx0 - x, cy0 - y), 0, half_h, 235, 0)
             a_line = max(0.0, min(1.0, (alpha * 0.85) / 255.0))
             a_fill = max(0.0, min(1.0, alpha / 255.0))
@@ -318,7 +355,8 @@ class FlowCanvas(Gtk.DrawingArea):
         cr.translate(dx, dy)
         cr.scale(scale, scale)
         pattern = cairo.SurfacePattern(self._surface)
-        pattern.set_filter(cairo.FILTER_GOOD)
+        # FAST for live preview; export still uses FILTER_BEST.
+        pattern.set_filter(cairo.FILTER_FAST)
         cr.set_source(pattern)
         cr.paint()
         cr.restore()
@@ -330,7 +368,9 @@ class FlowCanvas(Gtk.DrawingArea):
             tw, th = self._wallpaper_size()
             self.ensure_surface(tw, th, force=True)
         self._step_points()
-        self.queue_draw()
+        self._tick_n += 1
+        if self._tick_n % _PREVIEW_EVERY_N_TICKS == 0:
+            self.queue_draw()
         return True
 
     def _on_pressed(self, _gesture: Gtk.GestureClick, _n: int, x: float, y: float) -> None:
@@ -341,6 +381,4 @@ class FlowCanvas(Gtk.DrawingArea):
             return
         cx, cy = mapped
         if is_inside_mask(cx, cy, float(self._draw_w), float(self._draw_h), self._mask_mode):
-            self.reset_drawing(keep_seed=False)
-            if self._on_status:
-                self._on_status("Redraw")
+            self.request_redraw()
