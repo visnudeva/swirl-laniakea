@@ -17,13 +17,15 @@ from laniakea.display import wallpaper_pixel_size
 from laniakea.mask import is_inside_mask
 from laniakea.noise import PerlinNoise
 
-# Wallpaper-native live bitmap (sharp preview + 1:1 Apply). Prefer the classic
-# full p5 density / every-frame blit — speed tweaks are not worth the look.
-_MAX_POINTS = 4500
-_TICK_MS = 33
-_REDRAW_DEBOUNCE_MS = 80
-# Classic p5 unit step.
-_STEP_LEN = 1.0
+# Wallpaper-native live bitmap (sharp preview + 1:1 Apply). Cap points and
+# preview blit rate so potato CPUs stay responsive — quality loss came from
+# downscaling a tiny buffer with FILTER_FAST and hairline strokes, not from Cairo.
+_MAX_POINTS = 3200
+_TICK_MS = 40
+_PREVIEW_EVERY_N_TICKS = 2
+_REDRAW_DEBOUNCE_MS = 100
+# Classic unit flow with a slight stretch so trails read long without skipping.
+_STEP_LEN = 1.5
 
 
 def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
@@ -249,11 +251,11 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        # Soft-ribbon scale — thin enough for long trails, thick enough for deep color.
-        return max(1.0, min(2.4, self._draw_w / 850))
+        # Soft enough that layered alpha builds deep jewel tones (purples, etc.).
+        return max(0.95, min(2.2, self._draw_w / 900))
 
     def _stroke_weight(self) -> float:
-        return max(0.75, min(1.7, self._draw_w / 1200))
+        return max(0.7, min(1.6, self._draw_w / 1300))
 
     def _step_points(self) -> None:
         if self._surface is None or self._ctx is None:
@@ -354,7 +356,8 @@ class FlowCanvas(Gtk.DrawingArea):
                 self.ensure_surface(tw, th, force=True)
             self._step_points()
             self._tick_n += 1
-            self.queue_draw()
+            if self._tick_n % _PREVIEW_EVERY_N_TICKS == 0:
+                self.queue_draw()
         except Exception as exc:  # noqa: BLE001 — never take down the app from a tick
             if self._on_status:
                 self._on_status(f"Draw error: {exc}")
