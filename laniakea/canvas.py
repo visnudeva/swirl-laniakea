@@ -101,15 +101,13 @@ class FlowCanvas(Gtk.DrawingArea):
         return wallpaper_pixel_size()
 
     def _preview_size(self) -> tuple[int, int]:
-        """Live buffer: wallpaper aspect, capped so the UI stays responsive."""
+        """Live buffer: wallpaper aspect, capped so the UI stays responsive.
+
+        Sized from the wallpaper (not the window) so Apply only mildly
+        scales up — window size only affects the on-screen contain blit.
+        """
         ww, wh = self._wallpaper_size()
-        view_w = max(self.get_width(), 320)
-        view_h = max(self.get_height(), 240)
-        # Fit wallpaper aspect into the view, then cap the long side.
-        scale = min(view_w / ww, view_h / wh)
-        pw = max(320, int(round(ww * scale)))
-        ph = max(240, int(round(wh * scale)))
-        return _fit_max_side(pw, ph, _LIVE_MAX_SIDE)
+        return _fit_max_side(ww, wh, _LIVE_MAX_SIDE)
 
     def start(self) -> None:
         if self._running:
