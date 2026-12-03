@@ -17,18 +17,15 @@ from laniakea.display import wallpaper_pixel_size
 from laniakea.mask import is_inside_mask
 from laniakea.noise import PerlinNoise
 
-# Live preview stays light. Apply/Save letterboxes the live bitmap to
-# wallpaper size (no full-res re-sim on the UI thread — that froze Apply so
-# hard the window would not close).
-_MAX_POINTS_LIVE = 3000
+# Wallpaper-native live bitmap (sharp preview + 1:1 Apply). Cap points and
+# preview blit rate so potato CPUs stay responsive — quality loss came from
+# downscaling a tiny buffer with FILTER_FAST and hairline strokes, not from Cairo.
+_MAX_POINTS = 3200
 _TICK_MS = 40
 _PREVIEW_EVERY_N_TICKS = 2
 _REDRAW_DEBOUNCE_MS = 100
-# Longest side of the live bitmap (window may be larger; we contain-scale up).
-_LIVE_MAX_SIDE = 1600
-# Long thin ribbons: a few longer micro-steps, hairline stroke.
-_STEP_LEN = 2.1
-_STEPS_PER_TICK = 2
+# Classic unit flow with a slight stretch so trails read long without skipping.
+_STEP_LEN = 1.35
 
 
 def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
@@ -37,21 +34,11 @@ def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_m
     return out_min + (out_max - out_min) * ((value - in_min) / (in_max - in_min))
 
 
-def _fit_max_side(width: int, height: int, max_side: int) -> tuple[int, int]:
-    width = max(2, int(width))
-    height = max(2, int(height))
-    long_side = max(width, height)
-    if long_side <= max_side:
-        return width, height
-    scale = max_side / long_side
-    return max(2, int(round(width * scale))), max(2, int(round(height * scale)))
-
-
 class FlowCanvas(Gtk.DrawingArea):
     """Accumulating particle field drawn with Cairo.
 
-    Live preview uses a capped bitmap so redraws stay responsive. Apply/Save
-    letterboxes that live bitmap to wallpaper size (fast; no UI-thread re-sim).
+    The bitmap is wallpaper-native. The widget contain-scales it into the
+    window; Apply/Save copies the same buffer 1:1 (no re-sim, no upscale mush).
     """
 
     def __init__(self) -> None:
@@ -76,10 +63,8 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = 0.005
         self._tick_id = 0
         self._tick_n = 0
-        self._steps_done = 0
         self._running = False
         self._redraw_timeout = 0
-        self._paused_steps = 0
         self._on_status: Callable[[str], None] | None = None
 
         click = Gtk.GestureClick()
@@ -100,21 +85,12 @@ class FlowCanvas(Gtk.DrawingArea):
     def _wallpaper_size(self) -> tuple[int, int]:
         return wallpaper_pixel_size()
 
-    def _preview_size(self) -> tuple[int, int]:
-        """Live buffer: wallpaper aspect, capped so the UI stays responsive.
-
-        Sized from the wallpaper (not the window) so Apply only mildly
-        scales up — window size only affects the on-screen contain blit.
-        """
-        ww, wh = self._wallpaper_size()
-        return _fit_max_side(ww, wh, _LIVE_MAX_SIDE)
-
     def start(self) -> None:
         if self._running:
             return
         self._running = True
-        pw, ph = self._preview_size()
-        self.ensure_surface(pw, ph, force=self._surface is None)
+        tw, th = self._wallpaper_size()
+        self.ensure_surface(tw, th, force=self._surface is None)
         self._tick_id = GLib.timeout_add(_TICK_MS, self._on_tick)
 
     def stop(self) -> None:
@@ -132,8 +108,24 @@ class FlowCanvas(Gtk.DrawingArea):
         if (
             not force
             and self._surface is not None
-            and abs(self._draw_w - width) < 24
-            and abs(self._draw_h - height) < 24
+            and self._draw_w == width
+            and self._draw_h == height
+        ):
+            return
+        # Never shrink a wallpaper-sized buffer down to the window size.
+        if (
+            not force
+            and self._surface is not None
+            and width <= self._draw_w
+            and height <= self._draw_h
+        ):
+            return
+        if (
+            not force
+            and self._surface is not None
+            and self._draw_w >= 320
+            and abs(self._draw_w - width) < 48
+            and abs(self._draw_h - height) < 48
         ):
             return
         old = self._surface
@@ -148,7 +140,7 @@ class FlowCanvas(Gtk.DrawingArea):
                 old.finish()
             except cairo.Error:
                 pass
-        self.reset_drawing(keep_seed=True)
+        self.reset_drawing(keep_seed=False)
 
     def reset_drawing(self, *, keep_seed: bool) -> None:
         if self._surface is None or self._draw_w <= 0:
@@ -169,9 +161,6 @@ class FlowCanvas(Gtk.DrawingArea):
         self._init_points()
         self._init_colors()
         self._tick_n = 0
-        self._steps_done = 0
-        # Give the UI a couple of ticks after a reset before heavy stepping.
-        self._paused_steps = 2
         self.queue_draw()
 
     def request_redraw(self) -> None:
@@ -194,7 +183,7 @@ class FlowCanvas(Gtk.DrawingArea):
         self._redraw_timeout = GLib.timeout_add(_REDRAW_DEBOUNCE_MS, _fire)
 
     def export_png_bytes(self, target_w: int | None = None, target_h: int | None = None) -> bytes:
-        """Export the live drawing into a wallpaper-sized PNG (fast, no re-sim)."""
+        """Copy the live wallpaper buffer (1:1 when sizes match — fast + sharp)."""
         if self._surface is None:
             raise RuntimeError("canvas not ready")
         tw, th = self._wallpaper_size()
@@ -204,21 +193,21 @@ class FlowCanvas(Gtk.DrawingArea):
 
         out = cairo.ImageSurface(cairo.FORMAT_ARGB32, target_w, target_h)
         ctx = cairo.Context(out)
-        ctx.set_source_rgb(0x14 / 255, 0x14 / 255, 0x14 / 255)
-        ctx.paint()
-
         if src_w == target_w and src_h == target_h:
             ctx.set_source_surface(self._surface, 0, 0)
             ctx.paint()
         else:
+            ctx.set_source_rgb(0x14 / 255, 0x14 / 255, 0x14 / 255)
+            ctx.paint()
             scale = min(target_w / src_w, target_h / src_h)
-            # Never upscale past 1.0 with nearest; mild upscale uses BEST.
+            if scale > 1.0:
+                scale = 1.0
             dx = (target_w - src_w * scale) / 2
             dy = (target_h - src_h * scale) / 2
             ctx.translate(dx, dy)
             ctx.scale(scale, scale)
             pattern = cairo.SurfacePattern(self._surface)
-            pattern.set_filter(cairo.FILTER_BEST if scale >= 0.95 else cairo.FILTER_GOOD)
+            pattern.set_filter(cairo.FILTER_BEST)
             ctx.set_source(pattern)
             ctx.paint()
 
@@ -227,40 +216,30 @@ class FlowCanvas(Gtk.DrawingArea):
         out.finish()
         return bio.getvalue()
 
-    def _make_points(
-        self,
-        width: int,
-        height: int,
-        rng: random.Random,
-        max_points: int,
-    ) -> list[list[float]]:
-        points: list[list[float]] = []
+    def _init_points(self) -> None:
+        self._points = []
         density = 50
-        space_y = max(8.0, height / density)
+        space_y = max(8.0, self._draw_h / density)
         space_x = max(4.0, space_y / 2)
-        cols = max(1, int(math.ceil(width / space_x)))
-        rows = max(1, int(math.ceil(height / (space_y * 2))))
+        cols = max(1, int(math.ceil(self._draw_w / space_x)))
+        rows = max(1, int(math.ceil(self._draw_h / (space_y * 2))))
         approx = cols * rows
-        if approx > max_points:
-            grow = math.sqrt(approx / max_points)
+        if approx > _MAX_POINTS:
+            grow = math.sqrt(approx / _MAX_POINTS)
             space_x *= grow
             space_y *= grow
         y = 0.0
-        while y < height and len(points) < max_points:
+        while y < self._draw_h and len(self._points) < _MAX_POINTS:
             x = 0.0
-            while x < width and len(points) < max_points:
-                points.append(
+            while x < self._draw_w and len(self._points) < _MAX_POINTS:
+                self._points.append(
                     [
-                        x + rng.uniform(-100, 100),
-                        y + rng.uniform(-100, 100),
+                        x + self._rng.uniform(-100, 100),
+                        y + self._rng.uniform(-100, 100),
                     ]
                 )
                 x += space_x
             y += space_y * 2
-        return points
-
-    def _init_points(self) -> None:
-        self._points = self._make_points(self._draw_w, self._draw_h, self._rng, _MAX_POINTS_LIVE)
 
     def _init_colors(self) -> None:
         self._r1 = self._rng.uniform(0, 255)
@@ -272,43 +251,34 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        # Classic hairline p5 dots.
-        return max(0.7, min(1.25, self._draw_w / 1500))
+        # Soft enough that layered alpha builds deep jewel tones (purples, etc.).
+        return max(0.95, min(2.2, self._draw_w / 900))
 
     def _stroke_weight(self) -> float:
-        # Long thin trails (preferred p5 scale).
-        return max(0.45, min(0.9, self._draw_w / 2000))
+        return max(0.7, min(1.6, self._draw_w / 1300))
 
-    @staticmethod
-    def _step_points_on(
-        ctx: cairo.Context,
-        points: list[list[float]],
-        noise: Callable[[float, float], float],
-        w: float,
-        h: float,
-        half_h: float,
-        cx0: float,
-        cy0: float,
-        mult: float,
-        mode: str,
-        r1: float,
-        r2: float,
-        g1: float,
-        g2: float,
-        b1: float,
-        b2: float,
-        weight: float,
-        size: float,
-    ) -> None:
-        for pt in points:
+    def _step_points(self) -> None:
+        if self._surface is None or self._ctx is None:
+            return
+        ctx = self._ctx
+        weight = self._stroke_weight()
+        size = self._particle_size()
+        w = float(self._draw_w)
+        h = float(self._draw_h)
+        half_h = h / 2
+        cx0, cy0 = w / 2, h / 2
+        mult = self._mult
+        mode = self._mask_mode
+        noise = self._noise.noise
+        r1, r2, g1, g2, b1, b2 = self._r1, self._r2, self._g1, self._g2, self._b1, self._b2
+
+        for pt in self._points:
             ox, oy = pt[0], pt[1]
-            x, y = ox, oy
-            for _ in range(_STEPS_PER_TICK):
-                n = noise(x * mult, y * mult)
-                angle = math.radians(_map_range(n, 0, 1, 0, 720))
-                x += math.cos(angle) * _STEP_LEN
-                y += math.sin(angle) * _STEP_LEN
-            pt[0], pt[1] = x, y
+            n = noise(ox * mult, oy * mult)
+            angle = math.radians(_map_range(n, 0, 1, 0, 720))
+            pt[0] = ox + math.cos(angle) * _STEP_LEN
+            pt[1] = oy + math.sin(angle) * _STEP_LEN
+            x, y = pt[0], pt[1]
 
             if not is_inside_mask(x, y, w, h, mode):
                 continue
@@ -331,30 +301,6 @@ class FlowCanvas(Gtk.DrawingArea):
             ctx.arc(x, y, size / 2, 0, 2 * math.pi)
             ctx.fill()
 
-    def _step_points(self) -> None:
-        if self._surface is None or self._ctx is None:
-            return
-        self._step_points_on(
-            self._ctx,
-            self._points,
-            self._noise.noise,
-            float(self._draw_w),
-            float(self._draw_h),
-            self._draw_h / 2.0,
-            self._draw_w / 2.0,
-            self._draw_h / 2.0,
-            self._mult,
-            self._mask_mode,
-            self._r1,
-            self._r2,
-            self._g1,
-            self._g2,
-            self._b1,
-            self._b2,
-            self._stroke_weight(),
-            self._particle_size(),
-        )
-
     def _contain_scale(self, view_w: int, view_h: int) -> tuple[float, float, float]:
         if self._draw_w <= 0 or self._draw_h <= 0 or view_w <= 0 or view_h <= 0:
             return 1.0, 0.0, 0.0
@@ -374,17 +320,16 @@ class FlowCanvas(Gtk.DrawingArea):
     def _on_resize(self, _area: Gtk.DrawingArea, width: int, height: int) -> None:
         if width < 2 or height < 2:
             return
-        if not self._running:
-            return
-        pw, ph = self._preview_size()
-        self.ensure_surface(pw, ph, force=False)
+        if self._surface is None:
+            tw, th = self._wallpaper_size()
+            self.ensure_surface(tw, th, force=True)
 
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
         if width < 2 or height < 2:
             return
         if self._surface is None:
-            pw, ph = self._preview_size()
-            self.ensure_surface(pw, ph, force=True)
+            tw, th = self._wallpaper_size()
+            self.ensure_surface(tw, th, force=True)
         cr.set_source_rgb(0x14 / 255, 0x14 / 255, 0x14 / 255)
         cr.paint()
         if self._surface is None:
@@ -396,7 +341,8 @@ class FlowCanvas(Gtk.DrawingArea):
         cr.translate(dx, dy)
         cr.scale(scale, scale)
         pattern = cairo.SurfacePattern(self._surface)
-        pattern.set_filter(cairo.FILTER_FAST)
+        # GOOD keeps purples/saturation; FAST was washing the preview.
+        pattern.set_filter(cairo.FILTER_GOOD)
         cr.set_source(pattern)
         cr.paint()
         cr.restore()
@@ -406,13 +352,9 @@ class FlowCanvas(Gtk.DrawingArea):
             return False
         try:
             if self._surface is None:
-                pw, ph = self._preview_size()
-                self.ensure_surface(pw, ph, force=True)
-            if self._paused_steps > 0:
-                self._paused_steps -= 1
-                return True
+                tw, th = self._wallpaper_size()
+                self.ensure_surface(tw, th, force=True)
             self._step_points()
-            self._steps_done += 1
             self._tick_n += 1
             if self._tick_n % _PREVIEW_EVERY_N_TICKS == 0:
                 self.queue_draw()

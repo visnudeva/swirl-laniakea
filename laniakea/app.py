@@ -152,7 +152,7 @@ class LaniakeaWindow(Gtk.ApplicationWindow):
         self._status.set_label(f"Saving {width}×{height}…")
         # Pump the UI once so the status label paints before we encode PNG.
         GLib.idle_add(self._export_finish, width, height, apply)
-        
+
     def _export_finish(self, width: int, height: int, apply: bool) -> bool:
         dest = wallpaper_output_path()
         try:
