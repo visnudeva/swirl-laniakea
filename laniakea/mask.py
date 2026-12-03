@@ -22,7 +22,8 @@ def get_central_area_divisor(_width: float) -> float:
 
 
 def get_mask_radius(height: float, width: float) -> float:
-    return min(height, width) / get_central_area_divisor(width)
+    # Match the p5 mask.js formula (height / divisor), not min(h, w).
+    return height / get_central_area_divisor(width)
 
 
 def _sign(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:

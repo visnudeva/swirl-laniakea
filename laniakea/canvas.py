@@ -17,7 +17,9 @@ from laniakea.mask import is_inside_mask
 from laniakea.noise import PerlinNoise
 
 # Cap particles so potato CPUs still paint every frame.
-_MAX_POINTS = 1600
+# p5 used density=50 with no hard cap (~4.5k at 1080p); 1600 left the
+# wallpaper-sized Cairo field sparse once spacing grew for full-canvas cover.
+_MAX_POINTS = 4500
 _TICK_MS = 40
 
 
@@ -187,10 +189,10 @@ class FlowCanvas(Gtk.DrawingArea):
 
     def _init_points(self) -> None:
         self._points = []
-        # Full-canvas lattice. Grow spacing (don't cut rows) when we hit the
-        # CPU cap — otherwise a wallpaper-sized buffer only seeded the top
-        # band and the mask looked stuck at the top.
-        density = 40
+        # Full-canvas lattice at the classic p5 density. Grow spacing (don't
+        # cut rows) when we hit the CPU cap — otherwise a wallpaper-sized
+        # buffer only seeded the top band and the mask looked stuck at the top.
+        density = 50
         space_y = max(8.0, self._draw_h / density)
         space_x = max(4.0, space_y / 2)
         cols = max(1, int(math.ceil(self._draw_w / space_x)))
@@ -223,16 +225,18 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        # Preferred p5 sketch scale (97f3201) — not the later soft-ribbon bump.
-        return max(0.7, min(1.25, self._draw_w / 1500))
+        # Midway: hairline p5 dots read too thin once the wallpaper buffer is
+        # contain-scaled into the window; soft-ribbon (0.2.6) overshot.
+        return max(0.85, min(1.8, self._draw_w / 1100))
 
     def _stroke_weight(self) -> float:
-        return max(0.45, min(0.9, self._draw_w / 2000))
+        return max(0.6, min(1.35, self._draw_w / 1500))
 
     def _step_points(self) -> None:
         if self._surface is None:
             return
         ctx = cairo.Context(self._surface)
+        ctx.set_antialias(cairo.ANTIALIAS_BEST)
         ctx.set_line_cap(cairo.LINE_CAP_ROUND)
         weight = self._stroke_weight()
         size = self._particle_size()
