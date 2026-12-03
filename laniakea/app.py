@@ -149,7 +149,7 @@ class LaniakeaWindow(Gtk.ApplicationWindow):
             return
         self._busy = True
         width, height = wallpaper_pixel_size(self)
-        self._status.set_label(f"Saving contain {width}×{height}…")
+        self._status.set_label(f"Saving {width}×{height}…")
         try:
             raw = self._canvas.export_png_bytes(width, height)
             dest = wallpaper_output_path()
