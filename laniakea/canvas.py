@@ -20,7 +20,7 @@ from laniakea.noise import PerlinNoise
 # Live preview stays light; Apply/Save re-simulates at wallpaper size (p5 did
 # the same). Drawing every tick into a full wallpaper buffer was freezing /
 # getting killed after repeated redraws on potato CPUs.
-_MAX_POINTS_LIVE = 2400
+_MAX_POINTS_LIVE = 2800
 _MAX_POINTS_EXPORT = 4000
 _TICK_MS = 40
 _PREVIEW_EVERY_N_TICKS = 2
@@ -30,6 +30,9 @@ _LIVE_MAX_SIDE = 1280
 # Frames to bake into the wallpaper PNG (p5 used ~240).
 _EXPORT_MIN_FRAMES = 160
 _EXPORT_MAX_FRAMES = 320
+# Longer ribbon segments: integrate a few micro-steps, stroke once start→end.
+_STEP_LEN = 1.65
+_STEPS_PER_TICK = 2
 
 
 def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
@@ -325,11 +328,13 @@ class FlowCanvas(Gtk.DrawingArea):
     ) -> None:
         for pt in points:
             ox, oy = pt[0], pt[1]
-            n = noise(ox * mult, oy * mult)
-            angle = math.radians(_map_range(n, 0, 1, 0, 720))
-            pt[0] = ox + math.cos(angle)
-            pt[1] = oy + math.sin(angle)
-            x, y = pt[0], pt[1]
+            x, y = ox, oy
+            for _ in range(_STEPS_PER_TICK):
+                n = noise(x * mult, y * mult)
+                angle = math.radians(_map_range(n, 0, 1, 0, 720))
+                x += math.cos(angle) * _STEP_LEN
+                y += math.sin(angle) * _STEP_LEN
+            pt[0], pt[1] = x, y
 
             if not is_inside_mask(x, y, w, h, mode):
                 continue
