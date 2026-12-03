@@ -17,21 +17,17 @@ from laniakea.display import wallpaper_pixel_size
 from laniakea.mask import is_inside_mask
 from laniakea.noise import PerlinNoise
 
-# Live preview stays light; Apply/Save re-simulates at wallpaper size (p5 did
-# the same). Drawing every tick into a full wallpaper buffer was freezing /
-# getting killed after repeated redraws on potato CPUs.
-_MAX_POINTS_LIVE = 2800
-_MAX_POINTS_EXPORT = 4000
+# Live preview stays light. Apply/Save letterboxes the live bitmap to
+# wallpaper size (no full-res re-sim on the UI thread — that froze Apply so
+# hard the window would not close).
+_MAX_POINTS_LIVE = 3000
 _TICK_MS = 40
 _PREVIEW_EVERY_N_TICKS = 2
 _REDRAW_DEBOUNCE_MS = 100
 # Longest side of the live bitmap (window may be larger; we contain-scale up).
-_LIVE_MAX_SIDE = 1280
-# Frames to bake into the wallpaper PNG (p5 used ~240).
-_EXPORT_MIN_FRAMES = 160
-_EXPORT_MAX_FRAMES = 320
-# Longer ribbon segments: integrate a few micro-steps, stroke once start→end.
-_STEP_LEN = 1.65
+_LIVE_MAX_SIDE = 1600
+# Long thin ribbons: a few longer micro-steps, hairline stroke.
+_STEP_LEN = 2.1
 _STEPS_PER_TICK = 2
 
 
@@ -55,7 +51,7 @@ class FlowCanvas(Gtk.DrawingArea):
     """Accumulating particle field drawn with Cairo.
 
     Live preview uses a capped bitmap so redraws stay responsive. Apply/Save
-    re-seeds the same pattern at wallpaper resolution (no upscale blur).
+    letterboxes that live bitmap to wallpaper size (fast; no UI-thread re-sim).
     """
 
     def __init__(self) -> None:
@@ -200,59 +196,37 @@ class FlowCanvas(Gtk.DrawingArea):
         self._redraw_timeout = GLib.timeout_add(_REDRAW_DEBOUNCE_MS, _fire)
 
     def export_png_bytes(self, target_w: int | None = None, target_h: int | None = None) -> bytes:
-        """Bake a sharp wallpaper by re-simulating at target resolution."""
+        """Export the live drawing into a wallpaper-sized PNG (fast, no re-sim)."""
+        if self._surface is None:
+            raise RuntimeError("canvas not ready")
         tw, th = self._wallpaper_size()
         target_w = max(640, int(target_w or tw))
         target_h = max(360, int(target_h or th))
+        src_w, src_h = self._draw_w, self._draw_h
 
-        frames = max(_EXPORT_MIN_FRAMES, min(_EXPORT_MAX_FRAMES, self._steps_done or _EXPORT_MIN_FRAMES))
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, target_w, target_h)
-        ctx = cairo.Context(surface)
-        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-        ctx.set_antialias(cairo.ANTIALIAS_DEFAULT)
-
-        rng = random.Random(self._pattern_seed)
-        noise = PerlinNoise(self._pattern_seed)
-        points = self._make_points(target_w, target_h, rng, _MAX_POINTS_EXPORT)
-        r1, r2 = rng.uniform(0, 255), rng.uniform(0, 255)
-        g1, g2 = rng.uniform(0, 255), rng.uniform(0, 255)
-        b1, b2 = rng.uniform(0, 255), rng.uniform(0, 255)
-        mult = rng.uniform(0.002, 0.01)
-
-        ctx.set_source_rgb(20 / 255, 20 / 255, 20 / 255)
+        out = cairo.ImageSurface(cairo.FORMAT_ARGB32, target_w, target_h)
+        ctx = cairo.Context(out)
+        ctx.set_source_rgb(0x14 / 255, 0x14 / 255, 0x14 / 255)
         ctx.paint()
 
-        weight = max(0.6, min(1.35, target_w / 1500))
-        size = max(0.85, min(1.8, target_w / 1100))
-        mode = self._mask_mode
-        half_h = target_h / 2.0
-        cx0, cy0 = target_w / 2.0, target_h / 2.0
-
-        for _ in range(frames):
-            self._step_points_on(
-                ctx,
-                points,
-                noise.noise,
-                float(target_w),
-                float(target_h),
-                half_h,
-                cx0,
-                cy0,
-                mult,
-                mode,
-                r1,
-                r2,
-                g1,
-                g2,
-                b1,
-                b2,
-                weight,
-                size,
-            )
+        if src_w == target_w and src_h == target_h:
+            ctx.set_source_surface(self._surface, 0, 0)
+            ctx.paint()
+        else:
+            scale = min(target_w / src_w, target_h / src_h)
+            # Never upscale past 1.0 with nearest; mild upscale uses BEST.
+            dx = (target_w - src_w * scale) / 2
+            dy = (target_h - src_h * scale) / 2
+            ctx.translate(dx, dy)
+            ctx.scale(scale, scale)
+            pattern = cairo.SurfacePattern(self._surface)
+            pattern.set_filter(cairo.FILTER_BEST if scale >= 0.95 else cairo.FILTER_GOOD)
+            ctx.set_source(pattern)
+            ctx.paint()
 
         bio = io.BytesIO()
-        surface.write_to_png(bio)
-        surface.finish()
+        out.write_to_png(bio)
+        out.finish()
         return bio.getvalue()
 
     def _make_points(
@@ -300,10 +274,12 @@ class FlowCanvas(Gtk.DrawingArea):
         self._mult = self._rng.uniform(0.002, 0.01)
 
     def _particle_size(self) -> float:
-        return max(0.85, min(1.8, self._draw_w / 1100))
+        # Classic hairline p5 dots.
+        return max(0.7, min(1.25, self._draw_w / 1500))
 
     def _stroke_weight(self) -> float:
-        return max(0.6, min(1.35, self._draw_w / 1500))
+        # Long thin trails (preferred p5 scale).
+        return max(0.45, min(0.9, self._draw_w / 2000))
 
     @staticmethod
     def _step_points_on(

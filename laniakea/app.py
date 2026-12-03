@@ -150,24 +150,30 @@ class LaniakeaWindow(Gtk.ApplicationWindow):
         self._busy = True
         width, height = wallpaper_pixel_size(self)
         self._status.set_label(f"Saving {width}×{height}…")
+        # Pump the UI once so the status label paints before we encode PNG.
+        GLib.idle_add(self._export_finish, width, height, apply)
+        
+    def _export_finish(self, width: int, height: int, apply: bool) -> bool:
+        dest = wallpaper_output_path()
         try:
             raw = self._canvas.export_png_bytes(width, height)
-            dest = wallpaper_output_path()
             save_png_bytes(raw, dest)
         except (OSError, RuntimeError) as exc:
             self._status.set_label(f"Save failed: {exc}")
             self._busy = False
-            return
-        self._busy = False
-        if not apply:
+            return False
+        if apply:
+            try:
+                apply_with_swaybg(dest)
+            except RuntimeError as exc:
+                self._status.set_label(str(exc))
+                self._busy = False
+                return False
+            self._status.set_label(f"Wallpaper applied → {dest}")
+        else:
             self._status.set_label(f"Saved {dest}")
-            return
-        try:
-            apply_with_swaybg(dest)
-        except RuntimeError as exc:
-            self._status.set_label(str(exc))
-            return
-        self._status.set_label(f"Wallpaper applied → {dest}")
+        self._busy = False
+        return False
 
 
 class LaniakeaApp(Gtk.Application):
