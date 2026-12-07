@@ -17,15 +17,18 @@ from laniakea.display import wallpaper_pixel_size
 from laniakea.mask import is_inside_mask
 from laniakea.noise import PerlinNoise
 
-# Wallpaper-native live bitmap (sharp preview + 1:1 Apply). Cap points and
-# preview blit rate so potato CPUs stay responsive — quality loss came from
-# downscaling a tiny buffer with FILTER_FAST and hairline strokes, not from Cairo.
-_MAX_POINTS = 3200
+# Wallpaper-native live bitmap (sharp preview + 1:1 Apply). Match the
+# neeladevam.neocities.org p5 sketch: density-50 lattice, unit steps, and
+# 0.5px accumulating dots (no soft-ribbon strokes). Cap points only when a
+# huge wallpaper would otherwise flood a potato CPU.
+_MAX_POINTS = 4800
 _TICK_MS = 40
 _PREVIEW_EVERY_N_TICKS = 2
 _REDRAW_DEBOUNCE_MS = 100
-# Classic unit flow with a slight stretch so trails read long without skipping.
-_STEP_LEN = 1.5
+# p5: points[i].add(createVector(cos(angle), sin(angle))) — unit step.
+_STEP_LEN = 1.0
+# p5: ellipse(..., 0.5) — diameter in wallpaper pixels.
+_PARTICLE_DIAMETER = 0.5
 
 
 def _map_range(value: float, in_min: float, in_max: float, out_min: float, out_max: float) -> float:
@@ -250,19 +253,11 @@ class FlowCanvas(Gtk.DrawingArea):
         self._b2 = self._rng.uniform(0, 255)
         self._mult = self._rng.uniform(0.002, 0.01)
 
-    def _particle_size(self) -> float:
-        # Soft enough that layered alpha builds deep jewel tones (purples, etc.).
-        return max(0.95, min(2.2, self._draw_w / 900))
-
-    def _stroke_weight(self) -> float:
-        return max(0.7, min(1.6, self._draw_w / 1300))
-
     def _step_points(self) -> None:
         if self._surface is None or self._ctx is None:
             return
         ctx = self._ctx
-        weight = self._stroke_weight()
-        size = self._particle_size()
+        radius = _PARTICLE_DIAMETER / 2.0
         w = float(self._draw_w)
         h = float(self._draw_h)
         half_h = h / 2
@@ -283,22 +278,17 @@ class FlowCanvas(Gtk.DrawingArea):
             if not is_inside_mask(x, y, w, h, mode):
                 continue
 
+            # p5 color/alpha mapping from the neocities sketch.
             r = _map_range(x, 0, w, r1, r2)
             g = _map_range(x, 0, h, g1, g2)
             b = _map_range(x, 0, w, b1, b2)
-            alpha = _map_range(math.hypot(cx0 - x, cy0 - y), 0, half_h, 235, 0)
-            a_line = max(0.0, min(1.0, (alpha * 0.85) / 255.0))
+            alpha = _map_range(math.hypot(cx0 - x, cy0 - y), 0, half_h, 255, 0)
             a_fill = max(0.0, min(1.0, alpha / 255.0))
             if a_fill < 0.02:
                 continue
 
-            ctx.set_source_rgba(r / 255, g / 255, b / 255, a_line)
-            ctx.set_line_width(weight)
-            ctx.move_to(ox, oy)
-            ctx.line_to(x, y)
-            ctx.stroke()
             ctx.set_source_rgba(r / 255, g / 255, b / 255, a_fill)
-            ctx.arc(x, y, size / 2, 0, 2 * math.pi)
+            ctx.arc(x, y, radius, 0, 2 * math.pi)
             ctx.fill()
 
     def _contain_scale(self, view_w: int, view_h: int) -> tuple[float, float, float]:
